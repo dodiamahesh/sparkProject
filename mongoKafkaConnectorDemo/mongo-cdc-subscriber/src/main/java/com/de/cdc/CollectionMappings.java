@@ -38,28 +38,33 @@ public class CollectionMappings {
         return table;
     }
 
-    /** Type of the source this subscriber reads: NOSQL (MongoDB collections) or SQL (SQL tables). */
+    /** Default source type of this subscriber's topic (messages without "dbType"): NOSQL or SQL. */
     public String sourceDbType() {
         return metaDb.sourceDbType();
     }
 
+    /** Source type of one message: its "dbType" field, or source.db.type when it has none. */
+    public String messageDbType(String dbTypeField) {
+        return metaDb.messageDbType(dbTypeField);
+    }
+
     /**
-     * Loads the active mappings of this subscriber's source type (source.db.type).
+     * Loads the active mappings of ALL source types. One topic can carry MongoDB events (no "dbType" -> source.db.type)
+     * and RDBMS events ("dbType": "RDBMS" -> SQL), so each message is looked up with its own type.
      *
-     * @return source collection/table -> destination collection, for example "products" -> "raw_products"
+     * @return db type -> (source collection/table -> destination collection), e.g. "SQL" -> {"station" -> "sql_station"}
      * @throws IllegalStateException when the table cannot be read (PostgreSQL down, table missing).
      *         The batch is then not applied and not committed, so no message is lost.
      */
-    public Map<String, String> loadActive() {
-        String sql = "SELECT source, destination FROM " + table + " WHERE active AND UPPER(db_type) = ?";
-        Map<String, String> mappings = new LinkedHashMap<>();
+    public Map<String, Map<String, String>> loadActiveByType() {
+        String sql = "SELECT UPPER(db_type), source, destination FROM " + table + " WHERE active";
+        Map<String, Map<String, String>> mappings = new LinkedHashMap<>();
         try (Connection connection = metaDb.connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, metaDb.sourceDbType());
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    mappings.put(rows.getString(1), rows.getString(2));
-                }
+             PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                mappings.computeIfAbsent(rows.getString(1), t -> new LinkedHashMap<>())
+                        .put(rows.getString(2), rows.getString(3));
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Cannot read the collection mapping table " + table

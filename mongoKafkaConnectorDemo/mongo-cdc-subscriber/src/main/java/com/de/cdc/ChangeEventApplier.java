@@ -46,10 +46,12 @@ import java.util.Set;
  * }
  * </pre>
  *
- * Messages from a SQL table use the same format ("ns.coll" = table name, "documentKey._id" = primary key).
+ * Messages from a SQL table (pg-mongo-source-connector) use the same format ("ns.coll" = table name,
+ * "documentKey._id" = primary key) plus "dbType": "RDBMS". Both kinds can be on the SAME topic.
  *
  * The target collection comes from the mapping table (see CollectionMappings): source "ns.coll" -> destination,
- * using the rows whose db_type = source.db.type (NOSQL = MongoDB collection, SQL = SQL table).
+ * using the rows whose db_type = the type of the message: "dbType" RDBMS/SQL -> SQL, NOSQL -> NOSQL,
+ * no "dbType" field (MongoDB source connector) -> source.db.type.
  * Before a message is written, two checks are done; if one fails, the message is NOT written and goes to the DLQ:
  * <pre>
  *   1. an ACTIVE mapping of this source type exists for the source collection/table (else MappingException)
@@ -93,6 +95,9 @@ public class ChangeEventApplier {
      */
     public record FailedMessage(ConsumerRecord<String, String> message, Exception error) { }
 
+    /** Where queued writes go: the destination collection, and the source type the writes came from. */
+    private record Target(String dbType, String destination) { }
+
     /** No active mapping for the source collection, or the destination collection does not exist. */
     public static class MappingException extends RuntimeException {
         public MappingException(String message) {
@@ -132,14 +137,14 @@ public class ChangeEventApplier {
      * @return the messages that could not be applied
      */
     public List<FailedMessage> applyAll(ConsumerRecords<String, String> messages) {
-        // source collection/table -> destination collection, and the collections that exist in the target database
-        Map<String, String> activeMappings = mappings.loadActive();
-        // source collection/table -> fields of its duplicate rule
-        Map<String, List<String>> rules = duplicateRules.loadActive();
+        // db type -> (source collection/table -> destination collection), and the collections that exist in the target
+        Map<String, Map<String, String>> activeMappings = mappings.loadActiveByType();
+        // db type -> (source collection/table -> fields of its duplicate rule)
+        Map<String, Map<String, List<String>>> rules = duplicateRules.loadActiveByType();
         Set<String> existingCollections = targetDb.listCollectionNames().into(new HashSet<>());
 
-        // destination collection -> writes for that collection, in arrival order
-        Map<String, List<PendingWrite>> writesByCollection = new LinkedHashMap<>();
+        // (db type, destination collection) -> writes for that collection, in arrival order
+        Map<Target, List<PendingWrite>> writesByCollection = new LinkedHashMap<>();
         List<DuplicateRecord> duplicates = new ArrayList<>();
         List<FailedMessage> failedMessages = new ArrayList<>();
         // one ingestion time for the whole batch
@@ -153,16 +158,19 @@ public class ChangeEventApplier {
             // Step 1: read the event and find its destination. A message we cannot apply is set aside;
             // it must not stop the others.
             String operation;
-            String destination = null;
+            Target destination = null;
             PendingWrite pending = null;
             try {
                 // parse() turns Extended JSON back into the original types: {"$oid"} -> ObjectId, {"$numberInt"} -> Int32
                 BsonDocument event = BsonDocument.parse(message.value());
                 operation = event.getString("operationType").getValue();
                 String collection = getCollectionName(event);
+                String dbType = mappings.messageDbType(
+                        event.isString("dbType") ? event.getString("dbType").getValue() : null);
                 WriteModel<BsonDocument> write = buildWrite(operation, event, ingestedAt);
                 if (write != null || operation.equals("drop")) {
-                    destination = resolveDestination(collection, activeMappings, existingCollections);
+                    destination = new Target(dbType, resolveDestination(dbType, collection,
+                            activeMappings.getOrDefault(dbType, Map.of()), existingCollections));
                 }
                 if (write != null) {
                     pending = new PendingWrite(message, collection, operation,
@@ -179,8 +187,9 @@ public class ChangeEventApplier {
             } else if (operation.equals("drop")) {
                 // save the changes that came before the drop first, then drop
                 flush(destination, writesByCollection.remove(destination), rules, duplicates);
-                if (dropCollection(destination)) {
-                    existingCollections.remove(destination); // later events of this batch: destination is gone
+                if (dropCollection(destination.destination())) {
+                    // later events of this batch: destination is gone
+                    existingCollections.remove(destination.destination());
                 }
             } else {
                 log.warn("Skipping '{}' event (partition {}, offset {})", operation, message.partition(), message.offset());
@@ -188,7 +197,7 @@ public class ChangeEventApplier {
         }
 
         // Step 3: duplicate check + save everything that was queued
-        for (Map.Entry<String, List<PendingWrite>> entry : writesByCollection.entrySet()) {
+        for (Map.Entry<Target, List<PendingWrite>> entry : writesByCollection.entrySet()) {
             flush(entry.getKey(), entry.getValue(), rules, duplicates);
         }
 
@@ -201,13 +210,15 @@ public class ChangeEventApplier {
      * Duplicate check (A) of one destination, then the bulk write with the unique index safety net (C).
      * The rejected records are added to {@code duplicates}.
      */
-    private void flush(String destination, List<PendingWrite> writes, Map<String, List<String>> rules,
+    private void flush(Target target, List<PendingWrite> writes, Map<String, Map<String, List<String>>> rulesByType,
                        List<DuplicateRecord> duplicates) {
         if (writes == null || writes.isEmpty()) {
             return;
         }
+        String destination = target.destination();
+        String dbType = target.dbType();
+        Map<String, List<String>> rules = rulesByType.getOrDefault(dbType, Map.of());
         MongoCollection<BsonDocument> collection = targetDb.getCollection(destination, BsonDocument.class);
-        String dbType = mappings.sourceDbType();
 
         DuplicateDetector.Result checked = duplicateDetector.filter(collection, writes, rules,
                 (source, recordIds) -> duplicateStore.findStored(source, dbType, recordIds));
@@ -253,9 +264,8 @@ public class ChangeEventApplier {
      * an active mapping of this subscriber's source type must exist, and the destination collection must already exist.
      * The subscriber never creates a collection, so it checks this before every write.
      */
-    private String resolveDestination(String sourceCollection, Map<String, String> activeMappings,
+    private String resolveDestination(String dbType, String sourceCollection, Map<String, String> activeMappings,
                                       Set<String> existingCollections) {
-        String dbType = mappings.sourceDbType();
         if (sourceCollection == null) {
             throw new MappingException("Event has no collection/table name (ns.coll)");
         }

@@ -42,9 +42,29 @@ public class MetaDatabase {
         return jdbcUrl;
     }
 
-    /** Type of the source this subscriber reads: NOSQL (MongoDB collections) or SQL (SQL tables). */
+    /**
+     * Default type of the sources on this subscriber's topic: NOSQL (MongoDB collections) or SQL (SQL tables).
+     * Used for messages WITHOUT a "dbType" field (the MongoDB source connector does not send one).
+     */
     public String sourceDbType() {
         return sourceDbType;
+    }
+
+    /**
+     * Type of one message. One topic can carry MongoDB events AND RDBMS events (pg-mongo-source-connector,
+     * field "dbType": "RDBMS"). RDBMS / SQL -> SQL, NOSQL / MONGODB -> NOSQL, missing -> source.db.type.
+     *
+     * @throws IllegalArgumentException for an unknown value (the message then goes to the DLQ)
+     */
+    public String messageDbType(String dbTypeField) {
+        if (dbTypeField == null || dbTypeField.isBlank()) {
+            return sourceDbType;
+        }
+        return switch (dbTypeField.trim().toUpperCase(Locale.ROOT)) {
+            case "RDBMS", "SQL" -> "SQL";
+            case "NOSQL", "MONGODB", "MONGO" -> "NOSQL";
+            default -> throw new IllegalArgumentException("Unknown dbType '" + dbTypeField + "' in message");
+        };
     }
 
     /** A table name from the config. It is put into SQL text, so only "schema.table" characters are allowed. */

@@ -556,7 +556,7 @@ ON CONFLICT (error_type, error_message) DO NOTHING;
 | Reject % badlavo | `VatReturnSources.VAT_RETURNS.maxRejectPercent(...)` (gate na minimum rows: `application.yml` `reject-gate-min-records`) |
 | Navo collection aa pipeline ma | section 7 |
 | Navi pipeline | section 8 |
-| Schedule badlavo | `airflow/dags/dmj_dwh_pipelines.yaml` |
+| Schedule / dependency badlavi | `airflow/dags/dmj_dwh_pipelines.yaml` (`schedule`, `depends_on`; jar badalvani jarur nathi), juo `airflow/README.md` |
 | DB / Mongo connection | `application-dev.yml` / env variables (`POSTGRES_URL`, `MONGO_URI`, `MONGO_DATABASE` ...) |
 | Spark settings (cores, partitions) | `application.yml` `application.dwh.spark.config`, prod ma `SPARK_MASTER` |
 | Critical column ni lineage | `VatReturnPipeline.columnLineage()` |

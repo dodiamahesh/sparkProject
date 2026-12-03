@@ -3,30 +3,40 @@
 #
 #  Every DAG runs the SAME jar with --run-pipeline=<name>: only that pipeline runs, then the process exits
 #  (0 = success -> dependent DAGs start, 1 = failed -> retries, dependent DAGs wait).
+#  DAG id = pipeline name (= EtlPipeline.name() in the code = meta.meta_pipeline.airflow_dag_id).
 #
-#  DAG id = pipeline name, exactly the same (vat-return-pipeline -> DAG "vat-return-pipeline"). The application stores
-#  the same value in meta.meta_pipeline.pipeline_name and meta.meta_pipeline.airflow_dag_id.
+#  How a DAG starts (pick ONE per pipeline):
+#    (nothing)            -> defaults.schedule (every 4 hours)
+#    schedule: "<cron>"   -> its own cron, e.g. "0 2 * * *" (daily 02:00) or "15 */4 * * *"
+#    schedule: manual     -> only by hand (Airflow UI "Trigger DAG")
+#    depends_on: [a, b]   -> after a AND b both succeeded since this DAG's last run (no cron)
 #
-#  Per pipeline:
-#    schedule:   cron / preset ("0 2 * * *", "@daily") for a pipeline that starts on its own
-#    depends_on: list of pipelines; the DAG starts when ALL of them finished SUCCESSFULLY since its last run
-#                (Airflow data-aware scheduling). A pipeline has either schedule OR depends_on.
-#    env:        extra / overridden environment variables for the java process
+#  Other keys per pipeline (all optional, they override defaults):
+#    enabled: false       -> no DAG at all (pipeline not in the jar yet)
+#    env, java_options, retries, retry_delay_minutes, execution_timeout_minutes, pool, owner,
+#    alert_emails, timezone, start_date, tags, description
+#
+#  The DAG file refuses to load (error in Airflow UI "Import errors") on: unknown / disabled depends_on,
+#  a dependency cycle, schedule + depends_on together, an invalid pipeline name.
 # =====================================================================
 
 defaults:
+  schedule: "0 */4 * * *"                        # 00:00, 04:00, 08:00, 12:00, 16:00, 20:00
+  timezone: Asia/Kolkata                         # time zone of every cron above
+  start_date: "2026-11-01"
   java: java                                     # or the full path, e.g. /usr/lib/jvm/java-17/bin/java
   java_options: "-Xms1g -Xmx4g"
   jar: /opt/dmj-dwh/dmj-dwh-1.0.0.jar            # the ONE jar that contains every pipeline
   spring_profile: prod
   owner: dmj-dwh-team
-  start_date: "2026-11-01"
   retries: 1
   retry_delay_minutes: 10
-  execution_timeout_minutes: 180
+  execution_timeout_minutes: 180                 # keep it below the 4-hour interval
+  paused_on_create: true                         # a new DAG starts paused: switch it on in the UI
   tags: [dmj-dwh]
+  # alert_emails: [dwh-support@demo.com]         # mail on task failure (needs SMTP in Airflow)
   # Airflow pool (Admin > Pools): limits how many pipelines run at the same time. Create it first, e.g.
-  # "dmj_dwh" with 2 slots, then uncomment. Without it: Airflow default_pool. See docs/airflow-execution-jar-running-on-multiple-jvm.md
+  # "dmj_dwh" with 2 slots, then uncomment. See docs/airflow-execution-jar-running-on-multiple-jvm.md
   # pool: dmj_dwh
   # Environment of the java process (application-prod.yml reads these). Values are Jinja templates:
   #   {{ conn.<id>.<field> }}  = Airflow Connection,  {{ var.value.<key> }} = Airflow Variable
@@ -41,10 +51,20 @@ defaults:
 pipelines:
 
   vat-return-pipeline:
-    schedule: "0 3 * * *"                          # every day 03:00
+    description: VAT returns -> dim_taxpayer, dim_tax_period, fact_vat_return
+    # no schedule: every 4 hours (defaults.schedule)
 
-  # A new pipeline = one new entry here (name = EtlPipeline.name() in the code), e.g.
-  #   my-new-pipeline:
-  #     schedule: "0 4 * * *"
-  #   my-report-pipeline:
-  #     depends_on: [vat-return-pipeline]          # starts after vat-return-pipeline succeeded
+  # ---------------------------------------------------------------- future pipelines (examples)
+  # Set enabled: true once the pipeline is in the jar (same name as EtlPipeline.name()).
+
+  refund-pipeline:
+    enabled: false
+    schedule: "15 */4 * * *"                       # every 4 hours, 15 min after VAT (spreads the load)
+
+  purchase-pipeline:
+    enabled: false
+    depends_on: [vat-return-pipeline, refund-pipeline]   # after BOTH succeeded
+
+  tax-summary-pipeline:
+    enabled: false
+    depends_on: [purchase-pipeline]                # chain: vat + refund -> purchase -> tax-summary

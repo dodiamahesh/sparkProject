@@ -383,9 +383,9 @@ aa j pipeline chalti hoy to batch `exit 1` "already running" aape.)
 
 | # | File | Kaam |
 |---|---|---|
-| 87 | `airflow/dags/dmj_dwh_dags.py` [102] | YAML mathi darek pipeline mate ek DAG banave |
-| 88 | `airflow/dags/dmj_dwh_pipelines.yaml` [50] | `vat-return-pipeline`: schedule `0 3 * * *`, jar path, env |
-| 89 | `airflow/README.md` [79] | setup steps |
+| 87 | `airflow/dags/dmj_dwh_dags.py` [183] | YAML mathi darek enabled pipeline mate ek DAG banave; depends_on / cycle / naam check kare |
+| 88 | `airflow/dags/dmj_dwh_pipelines.yaml` [70] | default schedule `0 */4 * * *` (dar 4 kalake, Asia/Kolkata), `vat-return-pipeline`, jar path, env, `enabled: false` example pipelines |
+| 89 | `airflow/README.md` [128] | schedule / depends_on niyamo, setup steps |
 
 **Test:** Airflow worker par `airflow dags list | grep vat-return-pipeline`
 (Airflow na hoy to `python -c "import ast; ast.parse(open('airflow/dags/dmj_dwh_dags.py').read())"` thi syntax check).

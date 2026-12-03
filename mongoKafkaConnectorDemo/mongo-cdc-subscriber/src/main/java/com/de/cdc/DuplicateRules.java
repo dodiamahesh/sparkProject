@@ -59,24 +59,22 @@ public class DuplicateRules {
     }
 
     /**
-     * Loads the active rules of this subscriber's source type (source.db.type).
+     * Loads the active rules of ALL source types (one topic can carry NOSQL and SQL sources).
      *
-     * @return source collection/table -> rule fields in their order, for example "customers" -> [name, email, phone]
+     * @return db type -> (source collection/table -> rule fields in their order), e.g. "NOSQL" -> {"customers" -> [name, email, phone]}
      * @throws IllegalStateException when the table cannot be read; the batch is then not applied and not committed
      */
-    public Map<String, List<String>> loadActive() {
-        String sql = "SELECT source, fields FROM " + table + " WHERE active AND UPPER(db_type) = ?";
-        Map<String, List<String>> rules = new LinkedHashMap<>();
+    public Map<String, Map<String, List<String>>> loadActiveByType() {
+        String sql = "SELECT UPPER(db_type), source, fields FROM " + table + " WHERE active";
+        Map<String, Map<String, List<String>>> rules = new LinkedHashMap<>();
         try (Connection connection = metaDb.connect();
-             PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, metaDb.sourceDbType());
-            try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String source = rows.getString(1);
-                    List<String> fields = parseFields(source, rows.getString(2));
-                    if (!fields.isEmpty()) {
-                        rules.put(source, fields);
-                    }
+             PreparedStatement statement = connection.prepareStatement(sql);
+             ResultSet rows = statement.executeQuery()) {
+            while (rows.next()) {
+                String source = rows.getString(2);
+                List<String> fields = parseFields(source, rows.getString(3));
+                if (!fields.isEmpty()) {
+                    rules.computeIfAbsent(rows.getString(1), t -> new LinkedHashMap<>()).put(source, fields);
                 }
             }
         } catch (SQLException e) {

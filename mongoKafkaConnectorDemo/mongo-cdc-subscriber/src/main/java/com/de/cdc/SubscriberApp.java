@@ -63,19 +63,21 @@ public class SubscriberApp {
             // read the meta tables once at start: a wrong JDBC setting stops the app here, not at the first message
             MetaDatabase metaDb = new MetaDatabase(config);
             CollectionMappings mappings = new CollectionMappings(config, metaDb);
-            Map<String, String> active = mappings.loadActive();
-            log.info("Collection mapping from {} (source.db.type={}): {} active source(s)",
-                    mappings.table(), mappings.sourceDbType(), active.size());
-            active.forEach((source, destination) -> log.info("  {} -> {}", source, destination));
+            // all source types: one topic can carry MongoDB events and RDBMS events ("dbType": "RDBMS")
+            Map<String, Map<String, String>> active = mappings.loadActiveByType();
+            log.info("Collection mapping from {} (messages without dbType = {}):", mappings.table(), mappings.sourceDbType());
+            active.forEach((type, sources) -> sources.forEach((source, destination) ->
+                    log.info("  {} {} -> {}", type, source, destination)));
 
             DuplicateRules duplicateRules = new DuplicateRules(config, metaDb);
             DuplicateRecordStore duplicateStore = new DuplicateRecordStore(config, metaDb);
-            Map<String, List<String>> rules = duplicateRules.loadActive();
-            log.info("Duplicate rules from {}: {} active rule(s), rejected records go to {}",
-                    duplicateRules.table(), rules.size(), duplicateStore.table());
-            rules.forEach((source, fields) -> log.info("  {} -> {}", source, fields));
+            Map<String, Map<String, List<String>>> rules = duplicateRules.loadActiveByType();
+            log.info("Duplicate rules from {}, rejected records go to {}:", duplicateRules.table(), duplicateStore.table());
+            rules.forEach((type, sources) -> sources.forEach((source, fields) ->
+                    log.info("  {} {} -> {}", type, source, fields)));
             MongoDatabase targetDb = mongo.getDatabase(targetDbName);
-            DuplicateRules.checkIndexes(targetDb, active, rules);
+            rules.forEach((type, typeRules) ->
+                    DuplicateRules.checkIndexes(targetDb, active.getOrDefault(type, Map.of()), typeRules));
 
             DuplicateDetector detector = new DuplicateDetector(
                     Long.parseLong(config.getProperty("duplicate.slow.query.ms", "200")));
